@@ -36,7 +36,7 @@ class StabilityReplayTests(unittest.TestCase):
   ]
   means=_minute_means(rows,0,2)
   self.assertEqual(means[0],{'co2':1000,'pm25':50,'pm10':90})
-  self.assertEqual(_baseline_flags(means),{0:False,1:True})
+  self.assertEqual(_baseline_flags(means),{0:True,1:True})
   self.assertIsNone(_baseline_flags({0:{'co2':None,'pm25':None,'pm10':None}})[0])
  def test_deduplication_is_by_node_and_timestamp_in_half_open_window(self):
   rows=[

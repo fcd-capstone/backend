@@ -106,14 +106,10 @@ def _baseline_flags(means, covered=None):
     for index, values in means.items():
         if (covered is not None and not covered.get(index, False)) \
                 or values['co2'] is None \
-                or (values['pm25'] is None and values['pm10'] is None):
+                or any(values[k] is None for k in ('pm25','pm10')):
             flags[index] = None
             continue
-        flags[index] = (
-            values['co2'] > 1000
-            and ((values['pm25'] is not None and values['pm25'] > 35)
-                 or (values['pm10'] is not None and values['pm10'] > 75))
-        )
+        flags[index] = values['co2'] > 1000 or values['pm25'] > 35 or values['pm10'] > 75
     return flags
 
 
@@ -155,8 +151,12 @@ def benchmark(root=ROOT, candidate_path=None, drop_first_minute=False, overrides
         raise ValueError('No records found in the requested replay interval')
     node_a_rows = [row for row in rows if row['node'] == 'node-a']
     means = _minute_means(node_a_rows, start, minute_count)
-    covered_indices = {int((row['ts'] - start) // 60) for row in node_a_rows}
-    covered = {index: index in covered_indices for index in range(minute_count)}
+    b_means = _minute_means([r for r in rows if r['node']=='node-b'], start, minute_count)
+    covered = {}
+    for i, vals in means.items():
+        covered[i] = all(vals[k] is not None and b_means[i][k] is not None for k in ('pm25','pm10'))
+        if covered[i]:
+            for k in ('pm25','pm10'): vals[k] = max(vals[k], b_means[i][k])
     baseline = _baseline_flags(means, covered)
 
     engine = Engine(config, 'offline-stability-replay', 1, start)
@@ -171,6 +171,8 @@ def benchmark(root=ROOT, candidate_path=None, drop_first_minute=False, overrides
         minute = start + int((event['detected_ts'] - start) // 60) * 60
         if minute in baseline_minutes:
             overlap_by_rule[event['rule_id']] += 1
+    observed = {int((e['detected_ts']-start)//60) for e in engine.events.values()}
+    comparable = {i for i,f in baseline.items() if f is not None}
     return dict(
         method='offline replay through app.analysis.Engine; candidate settings only',
         mode='replay',
@@ -181,7 +183,7 @@ def benchmark(root=ROOT, candidate_path=None, drop_first_minute=False, overrides
         unique_record_count=len(rows),
         duplicate_node_timestamp_count=duplicates,
         baseline_a=dict(
-            rule='node-a minute means: CO2 > 1000 AND (PM2.5 > 35 OR PM10 > 75)',
+            rule='node-minute means: A CO2 > 1000 OR either node PM2.5 > 35 OR either node PM10 > 75',
             alarm_minute_count=sum(flag is True for flag in baseline.values()),
             evaluated_minute_count=sum(flag is not None for flag in baseline.values()),
             unavailable_minute_count=sum(flag is None for flag in baseline.values()),
@@ -190,6 +192,8 @@ def benchmark(root=ROOT, candidate_path=None, drop_first_minute=False, overrides
             validated=False,
             production_rules_enabled=False,
             settings=settings,
+            alarm_minute_count=len(observed & comparable) if config['rules'] else None,
+            evaluated_minute_count=len(comparable),
             event_count=len(engine.events),
             event_count_by_rule=dict(sorted(by_rule.items())),
             events_detected_on_baseline_alarm_minute=dict(sorted(overlap_by_rule.items())),
