@@ -2,7 +2,7 @@ import json, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from app.analysis import Engine,load_config
+from app.analysis import Engine,load_config,priority
 from app import server
 
 def config(cause='equipment_fault'):
@@ -34,6 +34,17 @@ class EngineTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'r.json';p.write_text(json.dumps(c))
    with self.assertRaises(ValueError):load_config(p)
+ def test_weighted_priority_and_legacy_score(self):
+  c=config();rule=c['rules'][0]
+  c['priority_scoring']={'weights':dict.fromkeys(('risk','rate','affected_scope','duration','zone_criticality'),1),'ranges':{'risk':{'min':0,'max':100},'rate':{'min':0,'max':10},'affected_scope':{'min':0,'max':2},'duration':{'min':0,'max':10},'zone_criticality':{'min':0,'max':5}},'missing_policy':'zero'}
+  rule['score_inputs']={'risk':100,'rate':5,'zone_criticality':5}
+  score,components=priority(c,rule,{'duration':5,'affected_scope':1})
+  self.assertEqual(score,70)
+  self.assertEqual(len(components),5)
+  self.assertEqual(components[1]['unit'],'sensor-units/second')
+  legacy,legacy_components=priority(config(),config()['rules'][0])
+  self.assertEqual(legacy,50)
+  self.assertEqual(legacy_components,[])
  def test_no_match_not_normal(self):
   e=Engine(config(),'s',1,0)
   for t in range(5):feed(e,t,0)
