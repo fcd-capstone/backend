@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI,HTTPException,Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel,ConfigDict
+from pydantic import BaseModel,ConfigDict,Field
 from .core import connect,ingest,load_calibration,derive
 ROOT=Path(__file__).resolve().parents[1]
 DB_PATH=Path(os.getenv('DB_PATH', str(ROOT/'data/backend_v04.sqlite3')))
@@ -37,16 +37,25 @@ def setup_analysis(s):
  cfg=rules_config()
  active=s['_kind']=='experiment' and cfg['enabled'] and bool(cfg['rules'])
  s['_engine']=Engine(cfg,s['id'],s['generation'],s['_from']) if active else None
+ s['_event_timings']={};s['_render_acks']={}
  s['_cursor']=bisect_left([r['ts'] for r in s['_rows']],s['_from'])
  s['analysis_status']='warming_up' if active else 'disabled'
- s['analysis_reason']='unvalidated_rules' if active else 'format_only' if s['_kind']=='sample' else 'calibration_only' if s['_kind']=='calibration' else 'rules_not_configured'
+ if active:s['analysis_reason']='unvalidated_rules'
+ elif s['_kind']=='sample':s['analysis_reason']='format_only'
+ elif s['_kind']=='calibration':s['analysis_reason']='calibration_only'
+ elif not cfg['rules']:s['analysis_reason']='rules_not_configured'
+ else:s['analysis_reason']='rules_disabled'
 def analyze(s):
  engine=s.get('_engine')
  if not engine or not s['_played']:return
  while s['_cursor']<len(s['_rows']):
   r=s['_rows'][s['_cursor']]
   if r['ts']>s['virtual_ts']:break
-  persist(engine.consume(r,derive(r,s['_cal'],s['_kind'],s['start_ts'])))
+  changed=engine.consume(r,derive(r,s['_cal'],s['_kind'],s['start_ts']))
+  for event in changed:
+   if event['id'] in engine.event_timings:
+    s['_event_timings'][event['id']]=engine.event_timings[event['id']]
+  persist(changed)
   s['_cursor']+=1
  s['analysis_status']=engine.status
  if s['state']=='completed':persist(engine.close(s['virtual_ts'],'dataset_ended'))
@@ -165,7 +174,9 @@ def snapshot(s):
    elif p and p['calibration_warmup']:q='warmup'
    mm[k]={'value':v,'unit':u,'quality':q,'last_valid_ts':r['ts'] if r and q=='ok' else None}
   nodes[n]={'node':n,'last_sample_ts':r['ts'] if r else None,'connection':'unknown','replay_data_state':'not_started' if not r else 'gap' if gap else 'normal','metrics':mm}
- return dict(session_id=s['id'],generation=s['generation'],mode='replay',as_of_ts=s['virtual_ts'],nodes=nodes,analysis=s['_engine'].summary() if s.get('_engine') else {'status':'disabled','decision_status':'disabled','cause':None,'confidence':None,'method':'none','evidence':[]},active_event_count=len(s['_engine'].active) if s.get('_engine') else 0)
+ analysis=s['_engine'].summary() if s.get('_engine') else {'status':'disabled','decision_status':'disabled','cause':None,'confidence':None,'method':'none','evidence':[]}
+ analysis['reason']=s['analysis_reason']
+ return dict(session_id=s['id'],generation=s['generation'],mode='replay',as_of_ts=s['virtual_ts'],nodes=nodes,analysis=analysis,active_event_count=len(s['_engine'].active) if s.get('_engine') else 0)
 @app.get('/api/v1/sessions/{sid}/snapshot')
 def snap(sid:str):return wrap(snapshot(get(sid)))
 @app.get('/api/v1/sessions/{sid}/series')
@@ -205,6 +216,10 @@ class ReportBody(BaseModel):
  note:str=''
  expected_version:int
 
+class RenderAckBody(BaseModel):
+ model_config=ConfigDict(extra='forbid')
+ event_version:int=Field(ge=1,strict=True)
+
 @app.patch('/api/v1/sessions/{sid}/events/{eid}')
 @synchronized
 def report(sid:str,eid:str,b:ReportBody):
@@ -217,6 +232,26 @@ def report(sid:str,eid:str,b:ReportBody):
  e['reports'].append(dict(id=str(uuid.uuid4()),handling_status=b.handling_status,note=b.note,reported_at=now))
  e.update(handling_status=b.handling_status,version=e['version']+1,updated_at=now)
  persist([e]);return wrap(e)
+
+@app.post('/api/v1/sessions/{sid}/events/{eid}/render-ack')
+@synchronized
+def render_ack(sid:str,eid:str,b:RenderAckBody):
+ s=tick(get(sid));engine=s.get('_engine')
+ if not engine or eid not in engine.events:raise HTTPException(404,'Event not found in current generation')
+ event=engine.events[eid]
+ if b.event_version>event['version']:raise HTTPException(409,'Event version is not available')
+ timing=s['_event_timings'].get(eid)
+ if timing is None:raise HTTPException(409,'Decision timing is not available')
+ key=(eid,b.event_version)
+ if key not in s['_render_acks']:
+  received_ns,decision_ns=timing
+  acknowledged_ns=time.monotonic_ns()
+  s['_render_acks'][key]=dict(
+   event_id=eid,event_version=b.event_version,mode='replay',clock='process_monotonic',
+   receipt_to_decision_upper_bound_ms=max(0,decision_ns-received_ns)/1_000_000,
+   receipt_to_post_render_ack_upper_bound_ms=max(0,acknowledged_ns-received_ns)/1_000_000,
+  )
+ return wrap(s['_render_acks'][key])
 
 @app.get('/api/v1/sessions/{sid}/stream')
 def stream(sid:str):

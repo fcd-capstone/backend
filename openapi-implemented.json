@@ -427,6 +427,68 @@
         }
       }
     },
+    "/api/v1/sessions/{sid}/events/{eid}/render-ack": {
+      "post": {
+        "summary": "Acknowledge rendered event version",
+        "operationId": "render_ack_api_v1_sessions__sid__events__eid__render_ack_post",
+        "parameters": [
+          {
+            "name": "sid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sid"
+            }
+          },
+          {
+            "name": "eid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Eid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderAckBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent render acknowledgement and replay-only timing bounds",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found in current generation"
+          },
+          "409": {
+            "description": "Event version or decision timing is unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{sid}/stream": {
       "get": {
         "summary": "Stream",
@@ -586,6 +648,21 @@
           "expected_version"
         ],
         "title": "ReportBody"
+      },
+      "RenderAckBody": {
+        "properties": {
+          "event_version": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Event Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "event_version"
+        ],
+        "title": "RenderAckBody"
       },
       "ValidationError": {
         "properties": {
