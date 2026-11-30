@@ -37,6 +37,14 @@ class APIContractTests(unittest.TestCase):
    self.assertEqual(set(p['nodes'][n]['metrics']),set(server.units))
   self.assertEqual(p['nodes']['node-b']['metrics']['humid']['quality'],'disabled')
   self.assertEqual(p['nodes']['node-b']['metrics']['co2']['quality'],'not_installed')
+ def test_no_configured_rules_is_not_zero_percent(self):
+  state=server.sessions[self.s['id']];state['_kind']='experiment'
+  with patch.object(server,'rules_config',return_value={'enabled':True,'version':'empty','rules':[],'window_seconds':60}):
+   server.setup_analysis(state)
+   analysis=self.snapshot()['analysis']
+  self.assertEqual(analysis['status'],'disabled')
+  self.assertEqual(analysis['decision_status'],'disabled')
+  self.assertEqual(analysis['reason'],'rules_not_configured')
  def test_pause_and_speed(self):
   self.ctl(action='play');self.advance(5)
   t=self.c.get(self.base).json()['data']['virtual_ts']

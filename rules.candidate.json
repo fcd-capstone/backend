@@ -1,0 +1,32 @@
+{
+  "version": "candidate-priority-v1-not-validated",
+  "enabled": false,
+  "window_seconds": 60,
+  "rules": [],
+  "priority_scoring": {
+    "weights": {
+      "risk": 40,
+      "rate": 15,
+      "affected_scope": 15,
+      "duration": 20,
+      "zone_criticality": 10
+    },
+    "ranges": {
+      "risk": {"min": 0, "max": 100},
+      "rate": {"min": 0, "max": 10},
+      "affected_scope": {"min": 0, "max": 2},
+      "duration": {"min": 0, "max": 300},
+      "zone_criticality": {"min": 0, "max": 5}
+    },
+    "missing_policy": "zero"
+  },
+  "candidate_settings": {
+    "pm_relative_drop_less_than": 0.5,
+    "pm_absolute_decrease_at_least": 5,
+    "pm_missing_seconds_at_least": 30,
+    "tvoc_delta_a_greater_than": 100,
+    "tvoc_delta_b_greater_than": 100,
+    "hold_seconds": 5,
+    "recovery_seconds": 15
+  }
+}

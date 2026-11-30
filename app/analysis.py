@@ -1,6 +1,6 @@
 """Opt-in, unvalidated rule engine. No learned thresholds or probabilities."""
 from collections import deque
-import copy, hashlib, json, math, operator, uuid
+import copy, hashlib, json, math, operator, time, uuid
 OPS={'gt':operator.gt,'ge':operator.ge,'lt':operator.lt,'le':operator.le,'eq':operator.eq}
 SENSORS={'temp','eco2','tvoc','pm1','pm25','pm10','motion','co2','dp'}
 CAUSES={'worker_activity','external_inflow','hvac_fault','equipment_fault','sensor_fault'}
@@ -25,7 +25,7 @@ def load_config(path):
   for p in r['conditions']:
    if p['node'] not in ['node-a','node-b'] or p['sensor'] not in SENSORS:raise ValueError('Invalid sensor (humidity forbidden)')
    if p['node']=='node-b' and p['sensor'] in ['co2','dp']:raise ValueError('Sensor not installed')
-   if p['feature'] not in ['value','delta','rate','missing_seconds'] or p['op'] not in OPS or not math.isfinite(p['threshold']):raise ValueError('Invalid condition')
+   if p['feature'] not in ['value','delta','rate','relative_drop','missing_seconds'] or p['op'] not in OPS or not math.isfinite(p['threshold']):raise ValueError('Invalid condition')
  scoring=c.get('priority_scoring')
  if scoring is not None:
   if not isinstance(scoring,dict) or set(scoring.get('weights',{}))!=set(SCORE_FIELDS) or set(scoring.get('ranges',{}))!=set(SCORE_FIELDS) or scoring.get('missing_policy') not in ('zero','renormalize'):
@@ -66,6 +66,7 @@ class Engine:
  def __init__(self,config,session_id,generation,start_ts):
   self.config=copy.deepcopy(config);self.session_id=session_id;self.generation=generation;self.start=start_ts
   self.history={};self.missing={};self.latest={};self.pending={};self.clear={};self.active={};self.events={}
+  self.event_timings={}
   self.status='warming_up';self.decision='warming_up';self.last_ts=start_ts
  def feature(self,p,ts):
   k=(p['node'],p['sensor']);last=self.latest.get(k)
@@ -76,9 +77,11 @@ class Engine:
   h=self.history.get(k,[])
   if len(h)<2 or h[-1][0]-h[0][0]<self.config['window_seconds']*.8:return None
   delta=h[-1][1]-h[0][1]
+  if p['feature']=='relative_drop':
+   return (h[0][1]-h[-1][1])/h[0][1] if h[0][1]>0 else None
   return delta if p['feature']=='delta' else delta/(h[-1][0]-h[0][0])
  def consume(self,raw,processed):
-  ts=raw['ts'];self.last_ts=ts
+  received_ns=time.monotonic_ns();ts=raw['ts'];self.last_ts=ts
   for sensor,v in processed['features'].items():
    if sensor not in SENSORS or (raw['node']=='node-b' and sensor in ['co2','dp']):continue
    k=(raw['node'],sensor);self.latest[k]=(ts,v)
@@ -104,7 +107,7 @@ class Engine:
      if rates:observed['rate']=max(rates)
      score,components=priority(self.config,r,observed);eid=str(uuid.uuid4())
      ev=dict(id=eid,session_id=self.session_id,generation=self.generation,version=1,node_ids=sorted({p['node'] for p in r['conditions']}),cause=r['cause'],decision_status='anomaly',confidence=None,confidence_kind='none',method='rule',model_version=None,rule_id=rid,rule_version=self.config['version'],rule_sha256=self.config.get('sha256'),validation_status='unvalidated',started_ts=self.pending[rid],detected_ts=ts,ended_ts=None,lifecycle='active',end_reason=None,handling_status='new',priority={'score':score,'level':'low' if score<25 else 'medium' if score<50 else 'high' if score<75 else 'critical','basis':'configured_unvalidated','components':components},evidence=[dict(sensor=p['sensor'],node=p['node'],feature=p['feature'],observed_value=v,unit=None,description=f"{p['node']} {p['sensor']} {p['feature']} {p['op']} {p['threshold']} (검증 전 설정)") for p,v in zip(r['conditions'],vals)],recommended_actions=r.get('recommended_actions',[]),reports=[],updated_at=ts)
-     self.events[eid]=ev;self.active[rid]=eid;changed.append(ev)
+     self.events[eid]=ev;self.event_timings[eid]=(received_ns,time.monotonic_ns());self.active[rid]=eid;changed.append(ev)
    else:
     self.pending.pop(rid,None)
     if rid in self.active:

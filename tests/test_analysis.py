@@ -29,6 +29,17 @@ class EngineTests(unittest.TestCase):
   e=Engine(c,'s',1,0)
   for t in range(6):feed(e,t,t*2)
   self.assertEqual(len(e.events),1)
+ def test_relative_drop_and_absolute_decrease(self):
+  c=config();c['rules'][0]['conditions']=[
+   {'node':'node-a','sensor':'tvoc','feature':'relative_drop','op':'lt','threshold':.6},
+   {'node':'node-a','sensor':'tvoc','feature':'delta','op':'le','threshold':-10},
+  ]
+  e=Engine(c,'s',1,0)
+  for t,v in enumerate([20,20,20,9,9,9]):
+   feed(e,t,v)
+   if t==3:self.assertAlmostEqual(e.feature(c['rules'][0]['conditions'][0],t),.55)
+  self.assertEqual(len(e.events),1)
+  self.assertEqual(e.events[next(iter(e.events))]['cause'],'equipment_fault')
  def test_config_rejects_humidity(self):
   c=config();c['rules'][0]['conditions'][0]['sensor']='humid'
   with tempfile.TemporaryDirectory() as d:
@@ -62,9 +73,24 @@ class EngineTests(unittest.TestCase):
     for t in range(5):server.persist(feed(e,start+t,20))
     base='/api/v1/sessions/'+s['id'];events=client.get(base+'/events').json()['data'];self.assertEqual(len(events),1)
     event=events[0];url=base+'/events/'+event['id']
+    self.assertEqual(set(event),{
+     'id','session_id','generation','version','node_ids','cause','decision_status','confidence',
+     'confidence_kind','method','model_version','rule_id','rule_version','rule_sha256',
+     'validation_status','started_ts','detected_ts','ended_ts','lifecycle','end_reason',
+     'handling_status','priority','evidence','recommended_actions','reports','updated_at',
+    })
+    state['_event_timings'][event['id']]=e.event_timings[event['id']]
+    ack_url=url+'/render-ack'
+    ack=client.post(ack_url,json={'event_version':1})
+    self.assertEqual(ack.status_code,200)
+    self.assertEqual(ack.json()['data']['mode'],'replay')
+    self.assertEqual(ack.json()['data']['clock'],'process_monotonic')
+    self.assertGreaterEqual(ack.json()['data']['receipt_to_post_render_ack_upper_bound_ms'],ack.json()['data']['receipt_to_decision_upper_bound_ms'])
+    self.assertEqual(client.post(ack_url,json={'event_version':1}).json()['data'],ack.json()['data'])
     body={'expected_version':1,'handling_status':'in_progress','note':'점검'}
     r=client.patch(url,json=body);self.assertEqual(r.status_code,200);self.assertEqual(r.json()['data']['version'],2)
     self.assertEqual(client.patch(url,json=body).status_code,409)
+    self.assertEqual(client.post(ack_url,json={'event_version':3}).status_code,409)
     db=server.database()
     try:self.assertEqual(json.loads(db.execute('SELECT payload FROM analysis_events').fetchone()[0])['handling_status'],'in_progress')
     finally:db.close()
